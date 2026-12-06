@@ -231,6 +231,7 @@ const CFG = {
   key: 'sb_publishable_slsLnH00mIPDCtvfRCmHqQ_uU5zfCN2'
 };
 const TZ = 'America/Argentina/Buenos_Aires';
+const RETURN = decodeURIComponent((location.hash || '') + ' ' + (location.search || '')).replace(/\+/g, ' ');
 const DEMO = window.AUTOS_DEMO === true || new URLSearchParams(location.search).has('demo');
 
 /* ---------- Utilidades ---------- */
@@ -699,7 +700,12 @@ function showProfiles(){
 
 async function boot(){
   try {
-    if (!(await api.hasSession())) return showLogin();
+    if (!(await api.hasSession())) {
+      const m = RETURN.match(/error_description=([^&]+)/);
+      if (m) return showLogin('Google no completó el ingreso: ' + m[1]);
+      if (/access_token=|code=/.test(RETURN)) return showLogin('Volviste de Google, pero este navegador no guardó la sesión. Abrí el link directo en Safari o Chrome (no desde WhatsApp o Instagram) y probá de nuevo.');
+      return showLogin();
+    }
     const me = await api.me();
     S.email = me.email;
     if (!me.id) return showNotFamily(me.email);
