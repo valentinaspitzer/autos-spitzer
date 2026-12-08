@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ECEEF1">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Autos">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Autos de la familia</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -30,6 +37,10 @@ button{cursor:pointer;border:0;background:none;padding:0}
 .main{height:100dvh;display:flex;flex-direction:column;padding:max(10px,env(safe-area-inset-top)) 8px calc(84px + env(safe-area-inset-bottom))}
 .main>.panel{flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .panel{background:var(--panel);border-radius:var(--r);box-shadow:0 1px 2px rgba(16,20,30,.04)}
+.pbar{display:flex;align-items:center;gap:10px;background:#fff;border-radius:16px;padding:10px 10px 10px 14px;margin-bottom:8px;font-size:13.5px;box-shadow:0 1px 2px rgba(16,20,30,.04)}
+.pbar span{flex:1}
+.pbar .btn{height:34px;padding:0 13px;flex:none}
+.pbar .ib{width:32px;height:32px;flex:none}
 .demo{background:#121316;color:#fff;font-size:12.5px;text-align:center;padding:7px 12px;border-radius:12px;margin-bottom:10px}
 @media(min-width:900px){
   .app{grid-template-columns:232px 1fr;gap:10px;padding:10px;height:100dvh}
@@ -57,6 +68,7 @@ button{cursor:pointer;border:0;background:none;padding:0}
     <button class="me" data-act="profiles" id="sideMe"></button>
   </aside>
   <main class="main">
+    <div id="pushBar"></div>
     <div class="demo hide" id="demoBar">Vista previa con datos de ejemplo — los cambios no se guardan</div>
     <div class="panel" id="panel"></div>
   </main>
@@ -294,6 +306,8 @@ function supabaseApi(){
     async create(row){ chk(await sb.from('autos_reservations').insert(row)); },
     async update(id, row){ chk(await sb.from('autos_reservations').update(row).eq('id', id)); },
     async remove(id){ chk(await sb.from('autos_reservations').delete().eq('id', id)); },
+    async savePush(endpoint, p256dh, auth, ua){ chk(await sb.rpc('autos_guardar_suscripcion', { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth, p_ua: ua })); },
+    async removePush(endpoint){ chk(await sb.rpc('autos_borrar_suscripcion', { p_endpoint: endpoint })); },
     subscribe(cb){ sb.channel('autos-reservas').on('postgres_changes', { event: '*', schema: 'public', table: 'autos_reservations' }, () => cb()).subscribe(); }
   };
 }
@@ -324,6 +338,7 @@ function demoApi(){
     async create(row){ rows.push({ ...row, id: Math.random().toString(36).slice(2) }); fire(); },
     async update(id, row){ rows = rows.map(r => r.id === id ? { ...r, ...row } : r); fire(); },
     async remove(id){ rows = rows.filter(r => r.id !== id); fire(); },
+    async savePush(){}, async removePush(){},
     subscribe(cb){ subs.push(cb); }
   };
 }
@@ -678,6 +693,58 @@ function closeModal(){ $('#modal').innerHTML = ''; document.body.style.overflow 
 let toastT;
 function toast(t){ $('#toast').innerHTML = `<div class="toast">${esc(t)}</div>`; clearTimeout(toastT); toastT = setTimeout(() => $('#toast').innerHTML = '', 2600); }
 
+/* ---------- Notificaciones ---------- */
+const VAPID = 'BDcvtn0R8uYOLWynainVrI7lmJDh1WO4-7GtUhded845HHZKRoUZ7IFl-Grj8Pp7yZ-pj8NXONCJDCghUMvqBUk';
+const PUSH = {
+  ok: () => /^https?:$/.test(location.protocol) && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
+  ios: /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+  standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+  state: 'unsupported',
+  key(){ const b = atob(VAPID.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4 - VAPID.length % 4) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); },
+  async sub(){ const reg = await navigator.serviceWorker.getRegistration('/'); return reg ? reg.pushManager.getSubscription() : null; },
+  async refresh(){
+    if (DEMO) { this.state = 'demo'; return; }
+    if (!this.ok()) { this.state = this.ios && !this.standalone ? 'ios-install' : 'unsupported'; return; }
+    if (Notification.permission === 'denied') { this.state = 'denied'; return; }
+    try {
+      await navigator.serviceWorker.register('/sw.js');
+      const s = await this.sub();
+      if (s) { const j = s.toJSON(); await api.savePush(j.endpoint, j.keys.p256dh, j.keys.auth, navigator.userAgent.slice(0, 200)); }
+      this.state = s ? 'on' : 'off';
+    } catch (e) { console.error(e); this.state = 'off'; }
+  },
+  async enable(){
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { this.state = perm === 'denied' ? 'denied' : 'off'; return false; }
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const s = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: this.key() });
+    const j = s.toJSON();
+    await api.savePush(j.endpoint, j.keys.p256dh, j.keys.auth, navigator.userAgent.slice(0, 200));
+    this.state = 'on'; return true;
+  },
+  async disable(){
+    const s = await this.sub();
+    if (s) { await api.removePush(s.endpoint).catch(() => {}); await s.unsubscribe(); }
+    this.state = 'off';
+  }
+};
+const PUSH_TXT = {
+  on: 'Activadas en este celular.',
+  off: 'Avisos de reservas nuevas y de autos por coordinar.',
+  denied: 'Bloqueadas. Activalas desde los ajustes del navegador para este sitio.',
+  'ios-install': 'En iPhone: tocá Compartir → "Agregar a inicio" y abrí la app desde ese ícono.',
+  unsupported: 'Este navegador no permite notificaciones.',
+  demo: 'No disponibles en la vista previa.'
+};
+function renderPushBar(){
+  const st = PUSH.state, bar = $('#pushBar');
+  const dismissed = LS.get('autos-push-bar') === st;
+  if (!S.profile || dismissed || !['off','ios-install'].includes(st)) { bar.innerHTML = ''; return; }
+  bar.innerHTML = `<div class="pbar"><span>${st === 'off' ? 'Recibí avisos en el celular cuando alguien reserve o haya que coordinar.' : esc(PUSH_TXT[st])}</span>
+    ${st === 'off' ? '<button class="btn dark" data-act="push-on">Activar</button>' : ''}<button class="ib" data-act="push-hide" aria-label="Cerrar">${IC.x}</button></div>`;
+}
+
 /* ---------- Acceso ---------- */
 function gate(html){ const g = $('#gate'); g.classList.toggle('hide', !html); if (html) g.innerHTML = `<div class="gbox">${html}</div>`; }
 const LOGO = $('.logo').outerHTML;
@@ -695,6 +762,8 @@ function showProfiles(){
   const m = M(S.profile);
   showModal(`<div class="sh">${avatar(S.profile)}<h2>${esc(m.name)}</h2><button class="ib" data-act="close" aria-label="Cerrar">${IC.x}</button></div>
     <p class="alt" style="margin:0 0 16px">Entraste como ${esc(S.email)}</p>
+    <div class="card" style="margin-bottom:14px"><div class="ch"><div class="grow"><h3>Notificaciones</h3><p>${esc(PUSH_TXT[PUSH.state])}</p></div></div>
+      ${PUSH.state === 'off' ? '<div class="acts"><button class="btn dark" data-act="push-on">Activar notificaciones</button></div>' : PUSH.state === 'on' ? '<div class="acts"><button class="btn" data-act="push-off">Desactivar en este celular</button></div>' : ''}</div>
     ${DEMO ? '' : `<button class="btn danger" data-act="logout" style="width:100%;justify-content:center">Cerrar sesión en este dispositivo</button>`}`);
 }
 
@@ -715,6 +784,7 @@ async function boot(){
     await load();
     if (!S.subscribed) { api.subscribe(scheduleReload); S.subscribed = true; }
     gate(null); render();
+    PUSH.refresh().then(renderPushBar);
   } catch (e) {
     console.error(e);
     gate(`${LOGO}<h1>Sin conexión</h1><p>No pudimos cargar las reservas.</p><button class="btn dark" data-act="retry">Reintentar</button>`);
@@ -771,6 +841,14 @@ document.addEventListener('click', async ev => {
   if (a === 'google') { el.disabled = true; try { await api.signIn(); } catch (e) { console.error(e); showLogin('No se pudo abrir Google. Probá de nuevo.'); } return; }
   if (a === 'logout') { closeModal(); await api.signOut(); S.profile = null; return showLogin(); }
   if (a === 'retry') return boot();
+  if (a === 'push-on') {
+    el.disabled = true;
+    try { const ok = await PUSH.enable(); toast(ok ? 'Notificaciones activadas' : 'No se activaron las notificaciones'); }
+    catch (e) { console.error(e); toast('No se pudieron activar'); }
+    renderPushBar(); if ($('#modal').innerHTML) showProfiles(); return;
+  }
+  if (a === 'push-off') { await PUSH.disable(); toast('Notificaciones desactivadas'); renderPushBar(); return showProfiles(); }
+  if (a === 'push-hide') { LS.set('autos-push-bar', PUSH.state); return renderPushBar(); }
 });
 document.addEventListener('change', ev => {
   if (ev.target.id === 'whoSel') { S.who = ev.target.value; return render(); }
@@ -781,6 +859,7 @@ document.addEventListener('submit', async ev => {
   if (ev.target.id === 'rf') return formSubmit();
 });
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && $('#modal').innerHTML) closeModal(); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', () => { if (S.cars.length) scheduleReload(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.cars.length) scheduleReload(); });
 setInterval(() => { if (S.view === 'cal' && !document.hidden && !F) render(); else if (!F) renderNav(); }, 60000);
 
